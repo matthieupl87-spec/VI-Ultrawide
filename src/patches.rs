@@ -261,13 +261,26 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     p.push((0x1de411f, hex("490f44c7490f44f6"), hex("4c89f8904c89f690")));
     // Series S (eax) also keeps its UI plane's two buffers there (UI size; 5120x2160 at 2560x1080 failed in 82 MB).
     // Targets are padded (a 3440x1440 one takes 3456x1536): 8 bytes/px ran out at 3440x1440, so 12.
-    let pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
-    let pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
-    if pool_s != 0x5200000 || pool_x != 0x4000000 {
-        let (s, x) = (pool_s.to_le_bytes(), pool_x.to_le_bytes());
-        let cur_pool = read(0x247ad45, 10)?;
-        let expected_pool = if cur_pool == hex("b800002005b900002002") { cur_pool } else { hex("b800002005b900000004") };
-        p.push((0x247ad45, expected_pool, [&[0xb8], &s[..], &[0xb9], &x[..]].concat()));
+    let mut pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
+    let mut pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
+    // A fork may have sized these already (Dar***'s Series X 1440 output: 94 MB): take its `mov eax/ecx` as the
+    // expected bytes and never shrink either pool. A grown Series X pool also holds the UI plane's two buffers, as
+    // Series S's does (2560x1080 with its 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so size it by the same rule.
+    let cur_pool = read(0x247ad45, 10)?;
+    let expected_pool = if cur_pool[0] == 0xb8 && cur_pool[5] == 0xb9 {
+        let cur_x = u32::from_le_bytes(cur_pool[6..10].try_into().unwrap());
+        pool_s = pool_s.max(u32::from_le_bytes(cur_pool[1..5].try_into().unwrap()));
+        pool_x = pool_x.max(cur_x);
+        if cur_x > 0x4000000 {
+            pool_x = pool_x.max(pool_s);
+        }
+        cur_pool
+    } else {
+        hex("b800002005b900000004")
+    };
+    let new_pool = [&[0xb8], &pool_s.to_le_bytes()[..], &[0xb9], &pool_x.to_le_bytes()[..]].concat();
+    if new_pool != expected_pool {
+        p.push((0x247ad45, expected_pool, new_pool));
     }
     let cave = ui_cave(w, h);
     p.push((CAVE, vec![0xcc; cave.len()], cave));
@@ -1028,5 +1041,26 @@ mod output_tests {
         let junk = vec![0x90; 61];
         let fail = super::resolve_output(3440, 1440, junk.clone()).unwrap();
         assert_ne!(fail.1, junk, "unknown bytes must still fail differing()");
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    fn pool_after(cur: &str) -> Option<Vec<u8>> {
+        let cur = super::hex(cur);
+        let read = |at: usize, n: usize| Some(if at == 0x247ad45 { cur.clone() } else { vec![0; n] });
+        let p = super::resolution((2560, 1080), (5120, 2160), None, &read)?;
+        p.into_iter().find(|x| x.0 == 0x247ad45).map(|x| x.2)
+    }
+
+    #[test]
+    fn a_fork_sized_pool_is_kept_not_shrunk() {
+        // Dar***'s Series X 1440 image: ecx = 94 MB, which also holds the UI plane. Both grow to fit 2560x1080
+        // with its 5120x2160 UI (two buffers each, 12 bytes/px: about 168 MB), never below what was there.
+        let new = pool_after("b800002005b90000e005").unwrap();
+        let (s, x) = (u32::from_le_bytes(new[1..5].try_into().unwrap()), u32::from_le_bytes(new[6..10].try_into().unwrap()));
+        assert!(s > 0x5e00000 && x == s, "{s:#x} {x:#x}");
+        // Stock Series X (64 MB, UI plane elsewhere) stays as it was.
+        assert_eq!(pool_after("b800002005b900000004").unwrap()[6..], 0x4000000u32.to_le_bytes());
     }
 }
