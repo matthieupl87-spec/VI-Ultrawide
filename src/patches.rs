@@ -143,9 +143,9 @@ fn menu_cave(w: u32, h: u32, state: usize) -> Vec<u8> {
 /// size setter at +0x224352b. The saved size can be stale (e.g. 3440x1440 after switching to 7680x4320: no mode
 /// matches and the title falls back to 2560x1440), so write the size asked for into the settings and set it, as
 /// VIctory's VICTORY_OUTPUT does (its output_code, but that one only takes the title's own modes).
-fn output(rx: u32, ry: u32) -> Patch {
+fn output_code(rx: u32, ry: u32) -> Vec<u8> {
     const AT: usize = 0x224352b;
-    let old = hex("8b0d9b0370088b860402000039c1750d8b9608020000e8ea4b2300eb208bbe080200008b2d7c03700889c189fae8d34b230039fd7407b101e8388eb4fe");
+    const LEN: usize = 61;
     let mut c = vec![0xb8];
     c.extend(rx.to_le_bytes());
     c.extend(hex("898604020000bf"));
@@ -154,12 +154,35 @@ fn output(rx: u32, ry: u32) -> Patch {
     c.extend(rel(0xA9438D0, AT + c.len() + 4));
     c.extend(hex("89c189fae8"));
     c.extend(rel(0x2478130, AT + c.len() + 4));
-    c.extend([0x39, 0xfd, 0x74, (old.len() - (c.len() + 4)) as u8, 0xb1, 0x01, 0xe8]);
+    c.extend([0x39, 0xfd, 0x74, (LEN - (c.len() + 4)) as u8, 0xb1, 0x01, 0xe8]);
     c.extend(rel(0xd8c3a0, AT + c.len() + 4));
-    c.extend([0xeb, (old.len() - (c.len() + 2)) as u8]);
-    assert!(c.len() <= old.len());
-    c.resize(old.len(), 0xcc);
+    c.extend([0xeb, (LEN - (c.len() + 2)) as u8]);
+    assert!(c.len() <= LEN);
+    c.resize(LEN, 0xcc);
+    c
+}
+
+fn output(rx: u32, ry: u32) -> Patch {
+    const AT: usize = 0x224352b;
+    let old = hex("8b0d9b0370088b860402000039c1750d8b9608020000e8ea4b2300eb208bbe080200008b2d7c03700889c189fae8d34b230039fd7407b101e8388eb4fe");
+    let c = output_code(rx, ry);
+    assert_eq!(c.len(), old.len());
     (AT, old, c)
+}
+
+/// Accepts either the unpatched title bytes or an existing Dar*** `output_code(w, h)` patch.
+fn resolve_output(rx: u32, ry: u32, cur: Vec<u8>) -> Option<Patch> {
+    let (at, orig, new) = output(rx, ry);
+    if cur == orig {
+        Some((at, orig, new))
+    } else if cur == new {
+        None
+    } else {
+        let w = u32::from_le_bytes(cur[1..5].try_into().unwrap());
+        let h = u32::from_le_bytes(cur[12..16].try_into().unwrap());
+        let old = if cur == output_code(w, h) { cur } else { orig };
+        Some((at, old, new))
+    }
 }
 
 /// Pixels to size the render pools by (as a 4K-equivalent output) when the stock ones are too small, else None. The
@@ -188,8 +211,13 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
             p.push((at, cur, new));
         }
     }
-    p.push((ASSERT, hex("7601"), hex("eb01")));
-    p.push(output(rx, ry));
+    if read(ASSERT, 2) != Some(hex("eb01")) {
+        p.push((ASSERT, hex("7601"), hex("eb01")));
+    }
+    let cur = read(0x224352b, 61)?;
+    if let Some(patch) = resolve_output(rx, ry, cur) {
+        p.push(patch);
+    }
     // The back buffers' pool (+0x247ad45: 82 MB Series S, else 64 MB) fits two 4K buffers; bigger outputs got
     // E_INVALIDARG and an int3 in its allocator (+0x56a2afd, seen at 7680x4320). Two buffers of 4 bytes a pixel + 2 MB.
     let pool = ((rx as u64 * ry as u64 * 8 + 0x200000 + 0xffff) & !0xffff) as u32;
@@ -225,7 +253,7 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // Series S upscales with FSR4 (type 7, chosen at +0x7e93f0 when capability bit 0x40 is set), which only ships
     // 1920x1080 tables: any other output logs "maxUpscaleSize must be 1920x1080" and divides by zero at +0x28f03e8.
     // Take the title's own upscaler (type 6, what Series X uses) instead.
-    if (rx, ry) != (1920, 1080) {
+    if (rx, ry) != (1920, 1080) && read(0x7e9426, 3) != Some(hex("909090")) {
         p.push((0x7e9426, hex("0f45c1"), hex("909090")));
     }
     // UI_SIZE is the output size, except on Series S (flag +0xa9438f4) where +0x1de411f takes a fixed 3840x2160 and the
@@ -237,7 +265,9 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     let pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
     if pool_s != 0x5200000 || pool_x != 0x4000000 {
         let (s, x) = (pool_s.to_le_bytes(), pool_x.to_le_bytes());
-        p.push((0x247ad45, hex("b800002005b900000004"), [&[0xb8], &s[..], &[0xb9], &x[..]].concat()));
+        let cur_pool = read(0x247ad45, 10)?;
+        let expected_pool = if cur_pool == hex("b800002005b900002002") { cur_pool } else { hex("b800002005b900000004") };
+        p.push((0x247ad45, expected_pool, [&[0xb8], &s[..], &[0xb9], &x[..]].concat()));
     }
     let cave = ui_cave(w, h);
     p.push((CAVE, vec![0xcc; cave.len()], cave));
@@ -245,7 +275,9 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     j.extend(rel(CAVE, HOOK + 5));
     p.push((HOOK, hex("4584ff751d"), j));
     p.push((FALLBACK, [3840f32.to_le_bytes(), 2160f32.to_le_bytes()].concat(), [(w as f32).to_le_bytes(), (h as f32).to_le_bytes()].concat()));
-    p.push((SCREEN_RECT, rel(0xA9438EC, SCREEN_RECT_END).to_vec(), rel(0xA9438CC, SCREEN_RECT_END).to_vec()));
+    let cur_sr = read(SCREEN_RECT, 4)?;
+    let expected_sr = if cur_sr == rel(0x0615C100, SCREEN_RECT_END) { cur_sr } else { rel(0xA9438EC, SCREEN_RECT_END).to_vec() };
+    p.push((SCREEN_RECT, expected_sr, rel(0xA9438CC, SCREEN_RECT_END).to_vec()));
     // The pixel size the UI scales by (1/w, 1/h at 0xA9E8890) is also taken from the 4K size when a flag is set.
     p.push((0x1F77FC8, rel(0xA9438CC, 0x1F77FCC).to_vec(), rel(0xA9438EC, 0x1F77FCC).to_vec()));
     // Past 16:9 this writes a narrowed centered window (0x7659A3C/44) for the UI; always skip it (jbe -> jmp).
@@ -639,9 +671,9 @@ fn fov(scale: f64, read: Read) -> Option<Vec<Patch>> {
 /// natively. Already 1.0 (a fork's VICTORY_RENDER_SCALE=1): nothing to do. Other bytes: not this game, None.
 fn full_render_scale(read: Read) -> Option<Vec<Patch>> {
     const AT: usize = 0x28f1e78;
-    let (two_thirds, one) = (hex("c78190000000abaa2a3f"), hex("c781900000000000803f"));
+    let (prefix, one) = (hex("c78190000000"), hex("c781900000000000803f"));
     let cur = read(AT, 10)?;
-    if cur == one { Some(vec![]) } else { (cur == two_thirds).then(|| vec![(AT, two_thirds, one)]) }
+    if cur == one { Some(vec![]) } else { (cur[..6] == prefix[..]).then(|| vec![(AT, cur, one)]) }
 }
 
 /// The edits the options ask for. Err: not yet (`read` cannot read there yet, or expected bytes differ), with the
@@ -685,6 +717,34 @@ fn image_id(read: Read) -> Option<(u32, u32)> {
     let pe = u32_at(0x3c)? as usize;
     (read(pe, 4)? == b"PE\0\0").then_some(())?;
     Some((u32_at(pe + 8)?, u32_at(pe + 0x50)?))
+}
+
+/// True if the mapped PE image is a game executable rather than a large host/driver DLL (e.g. nvgpucomp64.dll).
+fn is_game_image(id: (u32, u32), read: Read) -> bool {
+    if BUILDS.iter().any(|b| (b.0, b.1) == id) {
+        return true;
+    }
+    let Some(pe) = read(0x3c, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return false };
+    let Some(fh) = read(pe + 4, 20) else { return false };
+    let nsec = u16::from_le_bytes(fh[2..4].try_into().unwrap()) as usize;
+    let opt_sz = u16::from_le_bytes(fh[16..18].try_into().unwrap()) as usize;
+    let sec_off = pe + 24 + opt_sz;
+    if (0..nsec.min(64)).any(|i| read(sec_off + i * 40, 8).is_some_and(|n| n.starts_with(b".xbld\0"))) {
+        return true;
+    }
+    let Some(exp_dir) = read(pe + 24 + 112, 4) else { return false };
+    let exp_rva = u32::from_le_bytes(exp_dir.try_into().unwrap()) as usize;
+    if exp_rva != 0
+        && let Some(name_rva_b) = read(exp_rva + 12, 4)
+        && let name_rva = u32::from_le_bytes(name_rva_b.try_into().unwrap()) as usize
+        && let Some(name) = read(name_rva, 64)
+    {
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        if name[..end].len() > 4 && name[end - 4..end].eq_ignore_ascii_case(b".exe") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The version in the game folder's MicrosoftGame.Config (VICTORY_GAME_DIR, else victory.toml's game_dir).
@@ -753,29 +813,43 @@ pub fn restore_exe() {
 
 // ---- patch the mapped image in memory as soon as VIctory has mapped it ----
 #[repr(C)] struct Mbi { base: usize, alloc: usize, ap: u32, _p1: u32, size: usize, state: u32, protect: u32, ty: u32, _p2: u32 }
-unsafe extern "system" { fn VirtualQuery(a: *const c_void, i: *mut Mbi, n: usize) -> usize; }
-fn readable(addr: usize, n: usize) -> bool {
-    let mut m = Mbi { base: 0, alloc: 0, ap: 0, _p1: 0, size: 0, state: 0, protect: 0, ty: 0, _p2: 0 };
-    unsafe { VirtualQuery(addr as *const c_void, &mut m, size_of::<Mbi>()) != 0 && m.state == 0x1000 && m.protect & 0x1 == 0 && m.protect & 0x100 == 0 && addr + n <= m.base + m.size }
+unsafe extern "system" {
+    fn VirtualQuery(a: *const c_void, i: *mut Mbi, n: usize) -> usize;
+    fn ReadProcessMemory(p: *mut c_void, a: *const c_void, b: *mut c_void, n: usize, read: *mut usize) -> i32;
+}
+/// Copies n bytes, or None if any page is unreadable. Unlike a plain read it cannot fault: the host
+/// (Dar***) maps and reprotects memory on other threads, so a page checked readable can be gone a moment later.
+fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
+    let mut v = vec![0u8; n];
+    let mut got = 0usize;
+    let ok = unsafe { ReadProcessMemory(-1isize as *mut c_void, addr as *const c_void, v.as_mut_ptr().cast(), n, &mut got) };
+    (ok != 0 && got == n).then_some(v)
 }
 pub fn memory_patcher(o: Options) {
     let start = std::time::Instant::now();
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
-    let (mut game, mut bad): (Option<usize>, Vec<usize>) = (None, vec![]); // checked game image base, differing offsets
+    let mut seen: Vec<(usize, (u32, u32), bool)> = vec![]; // (base, id, patchable)
+    let mut bad: Vec<usize> = vec![]; // differing offsets
     // 30 min: a fork may prepare thousands of pipelines before it maps the game (VIctory-xmem: 8 min)
     while start.elapsed() < std::time::Duration::from_secs(1800) {
         let mut addr = 0x10000usize;
         let mut m = Mbi { base: 0, alloc: 0, ap: 0, _p1: 0, size: 0, state: 0, protect: 0, ty: 0, _p2: 0 };
         while addr < 0x7fff_ffff_0000 && unsafe { VirtualQuery(addr as *const c_void, &mut m, size_of::<Mbi>()) } != 0 {
-            if m.state == 0x1000 && m.base == m.alloc && m.size >= 0x1000 && unsafe { *(m.base as *const u16) } == 0x5a4d {
+            // peek(), not a raw read: a plain read here crashed (0xc0000005) on Dar***.
+            if m.state == 0x1000 && m.base == m.alloc && m.size >= 0x1000 && peek(m.base, 2).is_some_and(|b| b == b"MZ") {
                 let base = m.base;
-                let read = |rva: usize, n: usize| -> Option<Vec<u8>> { readable(base + rva, n).then(|| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, n) }.to_vec()) };
+                let read = |rva: usize, n: usize| -> Option<Vec<u8>> { peek(base + rva, n) };
                 let Some(id) = image_id(&read).filter(|id| id.1 >= GAME_MIN_SIZE) else { addr = m.base + m.size.max(0x1000); continue };
-                if game != Some(base) {
-                    game = Some(base);
-                    if !version_ok(&o, id) { return }
-                }
+                let ok = match seen.iter().find(|s| s.0 == base && s.1 == id) {
+                    Some(&(_, _, ok)) => ok,
+                    None => {
+                        let ok = is_game_image(id, &read) && version_ok(&o, id);
+                        seen.push((base, id, ok));
+                        ok
+                    }
+                };
+                if !ok { addr = m.base + m.size.max(0x1000); continue }
                 if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
@@ -899,6 +973,40 @@ mod tests {
         let cam = |a: &usize| super::MAP_CAM_SIZE.iter().any(|m| m.0 == *a) || super::HUD_DEPTH.iter().any(|d| d.0 == *a); // in-place edits, not hooks
         assert!(p.iter().all(|(a, old, new)| old.len() == new.len() && *a < at && (cam(a) || new[0] == 0xe9)));
     }
+
+    #[test]
+    fn non_game_large_dlls_are_skipped_by_is_game_image() {
+        let mut img = vec![0u8; 0x400];
+        img[0x3c] = 0x80;
+        img[0x80..0x84].copy_from_slice(b"PE\0\0");
+        img[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+        img[0x94..0x96].copy_from_slice(&240u16.to_le_bytes()); // optional header size
+        // Export directory at RVA 0x200, Name RVA 0x240
+        img[0x80 + 24 + 112..0x80 + 24 + 116].copy_from_slice(&0x200u32.to_le_bytes());
+        img[0x200 + 12..0x200 + 16].copy_from_slice(&0x240u32.to_le_bytes());
+        img[0x240..0x240 + 16].copy_from_slice(b"nvgpucomp64.dll\0");
+        // Section 0 at 0x80 + 24 + 240 = 0x188: .text
+        img[0x188..0x188 + 6].copy_from_slice(b".text\0");
+        let read = |rva: usize, n: usize| img.get(rva..rva + n).map(|b| b.to_vec());
+        // Unknown build with .dll export and no .xbld must be rejected (e.g. 6ae0fbe3-6e46000)
+        assert!(!super::is_game_image((0x6ae0fbe3, 0x6e46000), &read));
+        // Known build is accepted even without scanning sections
+        assert!(super::is_game_image((0x6AF783D4, 0xB06D000), &read));
+        // Unknown build with .exe export name is accepted
+        img[0x240..0x240 + 25].copy_from_slice(b"game_scarlett_master.exe\0");
+        assert!(super::is_game_image((0x11111111, 0xB06D000), &|rva, n| img.get(rva..rva + n).map(|b| b.to_vec())));
+        // Unknown build with .xbld section is accepted even without export name
+        img[0x240..0x240 + 16].copy_from_slice(b"nvgpucomp64.dll\0");
+        img[0x188..0x188 + 6].copy_from_slice(b".xbld\0");
+        assert!(super::is_game_image((0x11111111, 0xB06D000), &|rva, n| img.get(rva..rva + n).map(|b| b.to_vec())));
+    }
+
+    #[test]
+    fn full_render_scale_accepts_a_fork_scale() {
+        let at_perf = |_: usize, _: usize| Some(super::hex("c781900000000000003f"));
+        let p = super::full_render_scale(&at_perf).unwrap();
+        assert_eq!(p[0].2[6..], 1.0f32.to_le_bytes());
+    }
 }
 
 #[cfg(test)]
@@ -908,5 +1016,17 @@ mod output_tests {
         let (at, old, new) = super::output(7680, 4320);
         assert_eq!((at, old.len(), new.len()), (0x224352b, 61, 61));
         std::fs::write("/tmp/out_patch.bin", &new).unwrap();
+    }
+
+    #[test]
+    fn output_accepts_fork_prepatched_bytes() {
+        let xmem_2560 = super::output_code(2560, 1440);
+        let p = super::resolve_output(3440, 1440, xmem_2560.clone()).unwrap();
+        assert_eq!(p.1, xmem_2560);
+        assert_eq!(p.2, super::output_code(3440, 1440));
+        assert!(super::resolve_output(2560, 1440, xmem_2560).is_none());
+        let junk = vec![0x90; 61];
+        let fail = super::resolve_output(3440, 1440, junk.clone()).unwrap();
+        assert_ne!(fail.1, junk, "unknown bytes must still fail differing()");
     }
 }
