@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.6
+
+### Fixed
+- On VIctory-NVIDIA forks (Darner and others) the mod crashed the game at startup (0xc0000005): the scan read game memory through raw pointers while the host reprotected pages on other threads. Memory is now read with `ReadProcessMemory`, which cannot fault, so a page that vanishes mid-scan just reads as unreadable.
+- Large driver DLLs no longer end the patcher: on NVIDIA systems the shader compiler (`nvgpucomp64.dll`) can be bigger than the game and was taken for an unknown build, after which nothing was patched (or worse, with `ignore_gamever = true`, the DLL got patched and the game did not start). Only game executables are accepted now: a known build, an `.xbld` section, or an `.exe` export name.
+- On forks that already rewrite the same game code (VIctory's `output_code`, grown pools, redirected screen rects), any byte mismatch made the mod patch nothing at all and the game stayed at 16:9. Already-patched states are accepted now: the existing bytes are replaced instead of refused, and a fork's grown back-buffer pool is kept, never shrunk.
+- The DXGI proxy no longer calls a missing export if the system `dxgi.dll` lacks one; it forwards `CreateDXGIFactoryInternal` and `DXGIDeclareAdapterRemovalSupport` too, returning `E_FAIL` when the real export is absent.
+
+### Added
+- `disable_upscaling` (replaces `disable_fsr`, which still parses and migrates automatically): `full` turns off all game and VIctory upscaling (FSR, DLSS — including a fork's FSR 4 renderer patch, reverted in memory), `game` only the game's own built-in upscaling. Old ini files migrate on the next start and keep the user's value. Both modes also set `VICTORY_RENDER_SCALE=1`, so a fork whose host renders the title's frames itself (VIctory-xmem's upscaler defaults to 2/3) renders natively too.
+- `scale_to_fit` / `stretch_to_fit`: scale or stretch the game window to the monitor whether the game's resolution is smaller or larger than the screen.
+- With a resolution set, the mod clears `VICTORY_NATIVE_1440P` and `VICTORY_RENDER_1080P` so fork presets cannot fight the chosen output.
+- On Linux/Proton, the mod warns at startup when Wine loaded its builtin `d3d12.dll` instead of vkd3d-proton (typically `WINEDLLOVERRIDES=dxgi=n,b` without `d3d12,d3d12core=n`).
+
+### Changed
+- The README no longer links the taken-down VIctory source and the deleted VIctory-7900XTX fork.
+
 ## v0.1.5
 
 ### Fixed

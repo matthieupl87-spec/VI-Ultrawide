@@ -17,15 +17,20 @@ fn real(name: &[u8]) -> *mut c_void {
 }
 
 macro_rules! forward {
-    ($name:ident, $sym:expr, ($($a:ident: $t:ty),*)) => {
+    ($name:ident, $sym:expr, ($($a:ident: $t:ty),*), $fallback:expr) => {
         #[unsafe(no_mangle)]
         pub unsafe extern "system" fn $name($($a: $t),*) -> i32 {
-            let f: unsafe extern "system" fn($($t),*) -> i32 = unsafe { std::mem::transmute(real($sym)) };
+            let p = real($sym);
+            if p.is_null() { return $fallback; }
+            let f: unsafe extern "system" fn($($t),*) -> i32 = unsafe { std::mem::transmute(p) };
             unsafe { f($($a),*) }
         }
     };
 }
-forward!(CreateDXGIFactory, b"CreateDXGIFactory\0", (riid: *const c_void, out: *mut *mut c_void));
-forward!(CreateDXGIFactory1, b"CreateDXGIFactory1\0", (riid: *const c_void, out: *mut *mut c_void));
-forward!(CreateDXGIFactory2, b"CreateDXGIFactory2\0", (flags: u32, riid: *const c_void, out: *mut *mut c_void));
-forward!(DXGIGetDebugInterface1, b"DXGIGetDebugInterface1\0", (flags: u32, riid: *const c_void, out: *mut *mut c_void));
+const E_FAIL: i32 = 0x8000_4005u32 as i32;
+forward!(CreateDXGIFactory, b"CreateDXGIFactory\0", (riid: *const c_void, out: *mut *mut c_void), E_FAIL);
+forward!(CreateDXGIFactory1, b"CreateDXGIFactory1\0", (riid: *const c_void, out: *mut *mut c_void), E_FAIL);
+forward!(CreateDXGIFactory2, b"CreateDXGIFactory2\0", (flags: u32, riid: *const c_void, out: *mut *mut c_void), E_FAIL);
+forward!(CreateDXGIFactoryInternal, b"CreateDXGIFactoryInternal\0", (riid: *const c_void, out: *mut *mut c_void), E_FAIL);
+forward!(DXGIDeclareAdapterRemovalSupport, b"DXGIDeclareAdapterRemovalSupport\0", (), 0);
+forward!(DXGIGetDebugInterface1, b"DXGIGetDebugInterface1\0", (flags: u32, riid: *const c_void, out: *mut *mut c_void), E_FAIL);

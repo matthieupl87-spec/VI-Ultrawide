@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 
-use crate::options::Options;
+use crate::options::{DisableUpscaling, Options};
 use crate::sys::*;
 use crate::tiles;
 
@@ -186,11 +186,11 @@ fn resolve_output(rx: u32, ry: u32, cur: Vec<u8>) -> Option<Patch> {
 }
 
 /// Pixels to size the render pools by (as a 4K-equivalent output) when the stock ones are too small, else None. The
-/// title renders at 2/3 (4/9 of the pixels), so a native render (disable_fsr) needs 9/4 as much; the UI target is the
+/// title renders at 2/3 (4/9 of the pixels), so a native render (disable_upscaling) needs 9/4 as much; the UI target is the
 /// UI size, which hud_scale below 1 grows (fine without growing up to 6450x2700; 12900x5400 failed in the heap).
 fn pool_px(o: &Options) -> Option<u64> {
     let (rx, ry) = o.res?;
-    let render = rx as u64 * ry as u64 * if o.disable_fsr { 9 } else { 4 } / 4;
+    let render = rx as u64 * ry as u64 * if o.disable_upscaling != DisableUpscaling::Off { 9 } else { 4 } / 4;
     let ui = hud_k(o).map_or(0, |k| (rx as f64 * k * ry as f64 * k) as u64);
     (render > 3840 * 2160 || ui > 6450 * 2700).then_some(render.max(ui))
 }
@@ -573,7 +573,7 @@ const CURSOR_READS: [(usize, &str, u8, bool); 5] = [
     (0x232415D, "c5fb10b140010000", 6, true),  // query 0x22da890
     (0x2324356, "c5fb108740010000", 0, false), // normaliser 0x2324330 (px / UI size)
 ];
-// With the render size equal to the output size (disable_fsr) the game gives the HUD the render-sized 3D depth buffer,
+// With the render size equal to the output size (disable_upscaling) the game gives the HUD the render-sized 3D depth buffer,
 // which cut prompts and the rest of the scaled HUD off outside it. NOP the two `jne`s that choose it, so the game always
 // allocates its own HUD depth (at the UI size) and hands that out, as it already does with FSR on.
 const HUD_DEPTH: [(usize, &str); 2] = [
@@ -691,6 +691,63 @@ fn full_render_scale(read: Read) -> Option<Vec<Patch>> {
 
 /// The edits the options ask for. Err: not yet (`read` cannot read there yet, or expected bytes differ), with the
 /// offsets of the differing bytes.
+enum Upscaler {
+    Fsr,
+    #[allow(dead_code)]
+    Xess,
+}
+
+fn fsr_renderer_patched(read: Read) -> bool {
+    read(0x007e_9421, 8) == Some(hex("b807000000909090"))
+        || read(0x028e_f69a, 14).is_some_and(|c| c[0] == 0xb8 && c[5..14] == hex("41898690000000eb0a"))
+}
+
+/// Detect which upscaler (FSR, XeSS placeholder) is present/enabled in the mapped image.
+/// `Game` only targets the game's own built-in upscaling (leaving fork-level DLSS/FSR_4K alone); `Full` targets all VIctory/game upscaling.
+fn detect_upscalers(mode: DisableUpscaling, read: Read) -> Vec<Upscaler> {
+    if mode == DisableUpscaling::Off {
+        return Vec::new();
+    }
+    if mode == DisableUpscaling::Game && std::env::var("VICTORY_DLSS").as_deref() == Ok("1") {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let fsr_scale = full_render_scale(read).is_some_and(|p| !p.is_empty());
+    if (mode == DisableUpscaling::Full && fsr_renderer_patched(read)) || fsr_scale {
+        found.push(Upscaler::Fsr);
+    }
+    // Placeholder for future built-in XeSS detection.
+    let _xess_present = false;
+    if _xess_present {
+        found.push(Upscaler::Xess);
+    }
+    found
+}
+
+/// If a fork (e.g. VICTORY_FSR_4K or an upscaler preset) forced renderer 7 (FSR4) in the mapped image, cut it off
+/// back to renderer 6 (the title's own temporal pass) and restore the stock upscaler sizing branch.
+fn disable_fsr_4k(read: Read, restore_cmov: bool) -> Vec<Patch> {
+    let mut p = Vec::new();
+    if read(0x007e_9421, 8) == Some(hex("b807000000909090")) {
+        p.push((0x007e_9421, hex("b807000000"), hex("b806000000")));
+        if restore_cmov {
+            p.push((0x007e_9426, hex("909090"), hex("0f45c1")));
+        }
+    }
+    if let Some(cur) = read(0x028e_f69a, 14) && cur[0] == 0xb8 && cur[5..14] == hex("41898690000000eb0a") {
+        p.push((0x028e_f69a, cur, hex("0fb6c04189869000000084c0750a")));
+        let stock_native = hex("c5fa100528786d03eb08");
+        if let Some(cur2) = read(0x028e_f6a8, 10) && cur2 != stock_native {
+            p.push((0x028e_f6a8, cur2, stock_native));
+        }
+        let stock_scaled = hex("c5fa1005a2e28603");
+        if let Some(cur3) = read(0x028e_f6b2, 8) && cur3 != stock_scaled {
+            p.push((0x028e_f6b2, cur3, stock_scaled));
+        }
+    }
+    p
+}
+
 pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     let mut p = Vec::new();
     if let Some(res) = o.res {
@@ -700,8 +757,19 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);
     }
-    if o.disable_fsr {
-        p.extend(full_render_scale(read).ok_or_else(|| vec![0x28f1e78])?);
+    if o.disable_upscaling != DisableUpscaling::Off {
+        let scale_patches = full_render_scale(read).ok_or_else(|| vec![0x28f1e78])?;
+        for u in detect_upscalers(o.disable_upscaling, read) {
+            match u {
+                Upscaler::Fsr => {
+                    p.extend(scale_patches.clone());
+                    if o.disable_upscaling == DisableUpscaling::Full {
+                        p.extend(disable_fsr_4k(read, o.res.is_none() || o.res == Some((1920, 1080))));
+                    }
+                }
+                Upscaler::Xess => {} // placeholder
+            }
+        }
     }
     let bad = differing(&p, read);
     if bad.is_empty() { Ok(p) } else { Err(bad) }
@@ -790,7 +858,7 @@ fn version_ok(o: &Options, id: (u32, u32)) -> bool {
 
 /// True when the options ask for any patch at all.
 pub fn wanted(o: &Options) -> bool {
-    o.res.is_some() || o.fov.is_some() || o.disable_fsr
+    o.res.is_some() || o.fov.is_some() || o.disable_upscaling != DisableUpscaling::Off
 }
 
 /// game_dir from victory.toml (VICTORY_CONFIG, the working directory, or next to this dll).
@@ -875,8 +943,8 @@ pub fn memory_patcher(o: Options) {
                     if pages_mem.is_none() { eprintln!("uw: no memory near the game for the page pool"); }
                 }
                 let pages_at = pages_mem.filter(|h| h.0 == base).map(|h| h.1 - base);
-                // native: disable_fsr, or the game's render scale is 1.0 already (a fork's VICTORY_RENDER_SCALE=1)
-                let native = o.disable_fsr || full_render_scale(&read).is_some_and(|p| p.is_empty());
+                // native: disable_upscaling, or the game's render scale is 1.0 already (a fork's VICTORY_RENDER_SCALE=1)
+                let native = o.disable_upscaling != DisableUpscaling::Off || full_render_scale(&read).is_some_and(|p| p.is_empty());
                 let mut extra = memory_only(&o, hud_at, pages_at);
                 extra.extend(lighting(&o, native, tiles::create_device as *const () as u64));
                 let extra_bad = differing(&extra, &read);
@@ -887,6 +955,9 @@ pub fn memory_patcher(o: Options) {
                 if let Err(b) = &list && !b.is_empty() { bad = b.clone() }
                 if let Ok(list) = list {
                     tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
+                    if o.disable_upscaling == DisableUpscaling::Full && list.iter().any(|(at, _, _)| *at == 0x007e_9421 || *at == 0x028e_f69a) {
+                        eprintln!("uw: disable_upscaling = full: disabled active FSR_4K/upscaler patch in memory");
+                    }
                     for (at, _, new) in &list {
                         let mut old = 0u32;
                         unsafe {
@@ -929,7 +1000,7 @@ mod tests {
 
     #[test]
     fn pools_grow_only_past_what_was_verified() {
-        let o = |res, hud_scale, disable_fsr| crate::options::Options { res: Some(res), hud_scale, disable_fsr, ..Default::default() };
+        let o = |res, hud_scale, disable| crate::options::Options { res: Some(res), hud_scale, disable_upscaling: if disable { crate::options::DisableUpscaling::Full } else { crate::options::DisableUpscaling::Off }, ..Default::default() };
         assert_eq!(super::pool_px(&o((3440, 1440), None, false)), None, "default 4K-proportion UI");
         assert_eq!(super::pool_px(&o((3440, 1440), Some(0.8), false)), None, "6450x2700 UI ran on the stock pools");
         assert!(super::pool_px(&o((3840, 1080), Some(0.8), false)).is_some(), "9600x2700 UI on 32:9");
@@ -1019,6 +1090,23 @@ mod tests {
         let at_perf = |_: usize, _: usize| Some(super::hex("c781900000000000003f"));
         let p = super::full_render_scale(&at_perf).unwrap();
         assert_eq!(p[0].2[6..], 1.0f32.to_le_bytes());
+    }
+
+    #[test]
+    fn disable_fsr_4k_reverts_active_upscaler_patch() {
+        let read = |rva: usize, _n: usize| match rva {
+            0x007e_9421 => Some(super::hex("b807000000909090")),
+            0x028e_f69a => Some(super::hex("b80300000041898690000000eb0a")),
+            0x028e_f6a8 => Some(super::hex("c5fa10050000003feb08")),
+            0x028e_f6b2 => Some(super::hex("c5fa1005f0ffffff")),
+            _ => None,
+        };
+        let patches = super::disable_fsr_4k(&read, true);
+        assert_eq!(patches.len(), 5);
+        assert_eq!(patches[0], (0x007e_9421, super::hex("b807000000"), super::hex("b806000000")));
+        assert_eq!(patches[1], (0x007e_9426, super::hex("909090"), super::hex("0f45c1")));
+        assert_eq!(patches[2].0, 0x028e_f69a);
+        assert_eq!(super::disable_fsr_4k(&read, false).len(), 4);
     }
 }
 

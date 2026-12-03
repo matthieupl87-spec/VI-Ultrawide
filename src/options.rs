@@ -8,7 +8,7 @@ const HEADER: &str = "// GTA VI ultrawide options for VIctory. Edit, save, then 
 ";
 
 /// (first key, text): one block per option, so an older file can be topped up with the ones it lacks.
-const BLOCKS: [(&str, &str); 7] = [
+const BLOCKS: [(&str, &str); 9] = [
     ("auto_res", "
 // Automatic resolution: true = while res_x and res_y below are empty, use the monitor's own resolution (the HUD
 // and menus scale to it). false or empty = off (the game keeps its own resolution).
@@ -24,6 +24,16 @@ res_y =
 // the shapes differ), stretch = fill the monitor even if that distorts, false or empty = off.
 borderless_fullscreen =
 "),
+    ("scale_to_fit", "
+// Scale the game window to fit the monitor keeping its aspect ratio (black bars if shapes differ), whether the
+// game's resolution is smaller or larger than the screen. true or false. Empty = off.
+scale_to_fit =
+"),
+    ("stretch_to_fit", "
+// Stretch the game window to fill the monitor (even if that distorts the aspect ratio), whether smaller or larger
+// than the screen. true or false. Empty = off.
+stretch_to_fit =
+"),
     ("fov_scale", "
 // Field of view multiplier: 1.2 = 20% wider, 0.8 = 20% narrower (0.5 - 2). Empty = unchanged.
 fov_scale =
@@ -33,10 +43,11 @@ fov_scale =
 // it is designed for), 0.8 = 20% smaller, 2 = twice as large (0.8 - 2). Needs a resolution (auto_res or res_x/res_y).
 hud_scale =
 "),
-    ("disable_fsr", "
-// Render at full resolution: true = turn off the game's built-in upscaling (it renders at 2/3 of the resolution and
-// upscales), sharper but heavier on the GPU. false or empty = off (the game's default).
-disable_fsr = false
+    ("disable_upscaling", "
+// Turn off upscaling so the game renders at full native resolution (sharper, heavier on the GPU):
+// full = disable all game and VIctory upscaling (FSR, DLSS, etc.; leaves external mods alone),
+// game = disable only the game's own built-in upscaling, off or empty = unchanged.
+disable_upscaling = off
 "),
     ("ignore_gamever", "
 // Patch any game version: true = also patch a game version this mod was not made for (it still checks every byte it
@@ -78,6 +89,39 @@ fn top_up(existing: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// Replace `disable_fsr` (and its preceding `//` description) with `disable_upscaling` and its description, keeping
+/// whatever value/comment the user had after `=`.
+fn migrate_disable_fsr(existing: &str) -> Option<String> {
+    if !has_key(existing, "disable_fsr") || has_key(existing, "disable_upscaling") {
+        return None;
+    }
+    let mut lines: Vec<String> = existing.lines().map(String::from).collect();
+    let idx = lines.iter().position(|l| has_key(l, "disable_fsr"))?;
+    let raw_after = lines[idx].split_once('=')?.1;
+    let new_line = if raw_after.is_empty() {
+        "disable_upscaling =".to_string()
+    } else {
+        format!("disable_upscaling ={raw_after}")
+    };
+    let mut start = idx;
+    while start > 0 && lines[start - 1].trim_start().starts_with("//") {
+        start -= 1;
+    }
+    let desc: Vec<String> = BLOCKS
+        .iter()
+        .find(|(k, _)| *k == "disable_upscaling")?
+        .1
+        .trim_start_matches('\n')
+        .lines()
+        .filter(|l| l.trim_start().starts_with("//"))
+        .map(String::from)
+        .collect();
+    let mut replacement = desc;
+    replacement.push(new_line);
+    lines.splice(start..=idx, replacement);
+    Some(lines.join("\n") + "\n")
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum Borderless {
     #[default]
@@ -86,13 +130,21 @@ pub enum Borderless {
     Stretch,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DisableUpscaling {
+    #[default]
+    Off,
+    Game,
+    Full,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub res: Option<(u32, u32)>,
     pub auto_res: bool,
     pub fov: Option<f64>,
     pub hud_scale: Option<f64>,
-    pub disable_fsr: bool,
+    pub disable_upscaling: DisableUpscaling,
     pub ignore_gamever: bool,
     pub borderless: Borderless,
 }
@@ -121,10 +173,17 @@ fn number(text: &str, key: &str, lo: f64, hi: f64) -> Option<f64> {
 pub fn options() -> Options {
     let path = dll_dir().join(INI_NAME);
     let mut text = std::fs::read_to_string(&path).ok();
+    if let Some(migrated) = text.as_deref().and_then(migrate_disable_fsr) {
+        match std::fs::write(&path, &migrated) {
+            Ok(()) => eprintln!("uw: migrated disable_fsr to disable_upscaling in {}", path.display()),
+            Err(e) => eprintln!("uw: cannot write {}: {e}", path.display()),
+        }
+        text = Some(migrated);
+    }
     if !missing(text.as_deref()).is_empty() {
         let out = match &text { None => missing(None), Some(t) => top_up(t) };
         match std::fs::write(&path, &out) {
-            Ok(()) => println!("uw: {} {}", if text.is_none() { "created" } else { "added missing options to" }, path.display()),
+            Ok(()) => eprintln!("uw: {} {}", if text.is_none() { "created" } else { "added missing options to" }, path.display()),
             Err(e) => eprintln!("uw: cannot write {}: {e}", path.display()),
         }
         text = Some(out);
@@ -133,7 +192,7 @@ pub fn options() -> Options {
     if o.res.is_none() && o.auto_res {
         o.res = screen_size();
         match o.res {
-            Some((w, h)) => println!("uw: auto_res: using the monitor's {w}x{h}"),
+            Some((w, h)) => eprintln!("uw: auto_res: using the monitor's {w}x{h}"),
             None => eprintln!("uw: auto_res: monitor size unknown or out of range; resolution left alone"),
         }
     }
@@ -155,17 +214,30 @@ fn parse(text: &str) -> Options {
             None
         }
     };
-    let borderless = match value(text, "borderless_fullscreen").map(|v| v.to_ascii_lowercase()).as_deref() {
+    let on = |k: &str| value(text, k).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"));
+    let mut borderless = match value(text, "borderless_fullscreen").map(|v| v.to_ascii_lowercase()).as_deref() {
         Some("true" | "1" | "yes" | "on" | "fit") => Borderless::Fit,
         Some("stretch" | "fill") => Borderless::Stretch,
         _ => Borderless::Off,
     };
+    if on("stretch_to_fit") {
+        borderless = Borderless::Stretch;
+    } else if on("scale_to_fit") {
+        borderless = Borderless::Fit;
+    }
     let fov = number(text, "fov_scale", 0.5, 2.0).filter(|f| (f - 1.0).abs() > 1e-6);
     // below 0.8 menu panels shrink but their text doesn't (pause labels get cut off)
     let hud_scale = number(text, "hud_scale", 0.8, 2.0);
-    let on = |k: &str| value(text, k).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"));
-    let (auto_res, disable_fsr, ignore_gamever) = (on("auto_res"), on("disable_fsr"), on("ignore_gamever"));
-    Options { res, auto_res, fov, hud_scale, disable_fsr, ignore_gamever, borderless }
+    let (auto_res, ignore_gamever) = (on("auto_res"), on("ignore_gamever"));
+    let disable_upscaling = match value(text, if has_key(text, "disable_upscaling") { "disable_upscaling" } else { "disable_fsr" })
+        .map(|v| v.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("full" | "true" | "1" | "yes" | "on") => DisableUpscaling::Full,
+        Some("game") => DisableUpscaling::Game,
+        _ => DisableUpscaling::Off,
+    };
+    Options { res, auto_res, fov, hud_scale, disable_upscaling, ignore_gamever, borderless }
 }
 
 #[cfg(test)]
@@ -175,10 +247,34 @@ mod tests {
     #[test]
     fn the_shipped_text_only_turns_on_auto_res() {
         let o = parse(&missing(None));
-        assert!(o.auto_res && o.res.is_none() && o.fov.is_none() && o.borderless == Borderless::Off && !o.disable_fsr);
-        assert!(parse("disable_fsr = true\n").disable_fsr && !parse("disable_fsr =\n").disable_fsr);
+        assert!(o.auto_res && o.res.is_none() && o.fov.is_none() && o.borderless == Borderless::Off && o.disable_upscaling == DisableUpscaling::Off);
+        assert_eq!(parse("disable_upscaling = full\n").disable_upscaling, DisableUpscaling::Full);
+        assert_eq!(parse("disable_upscaling = game\n").disable_upscaling, DisableUpscaling::Game);
+        assert_eq!(parse("disable_upscaling = off\n").disable_upscaling, DisableUpscaling::Off);
+        assert_eq!(parse("disable_upscaling = true\n").disable_upscaling, DisableUpscaling::Full);
+        assert_eq!(parse("disable_fsr = true\n").disable_upscaling, DisableUpscaling::Full);
+        assert_eq!(parse("disable_fsr =\n").disable_upscaling, DisableUpscaling::Off);
         assert!(!parse("auto_res =\n").auto_res && !parse("auto_res = false\n").auto_res);
         assert!(!o.ignore_gamever && parse("ignore_gamever = true\n").ignore_gamever);
+    }
+
+    #[test]
+    fn disable_fsr_migrates_to_disable_upscaling_preserving_toggle() {
+        for (val, expected) in [
+            (" true", "disable_upscaling = true\n"),
+            (" false", "disable_upscaling = false\n"),
+            ("", "disable_upscaling =\n"),
+            (" on // user note", "disable_upscaling = on // user note\n"),
+        ] {
+            let old = format!("auto_res = true\n\n// Render at full resolution: old desc\n// line 2\ndisable_fsr ={val}\n");
+            let migrated = migrate_disable_fsr(&old).unwrap();
+            assert!(!has_key(&migrated, "disable_fsr"));
+            assert!(has_key(&migrated, "disable_upscaling"));
+            assert!(migrated.contains(expected), "{migrated}");
+            assert!(migrated.contains("Turn off upscaling so the game renders at full native resolution"), "{migrated}");
+            assert!(!migrated.contains("old desc"), "{migrated}");
+            assert!(migrate_disable_fsr(&migrated).is_none());
+        }
     }
 
     #[test]
@@ -209,6 +305,9 @@ mod tests {
         assert_eq!(o.borderless, Borderless::Fit);
         assert_eq!(parse("borderless_fullscreen = Stretch\n").borderless, Borderless::Stretch);
         assert_eq!(parse("borderless_fullscreen = false\n").borderless, Borderless::Off);
+        assert_eq!(parse("scale_to_fit = true\n").borderless, Borderless::Fit);
+        assert_eq!(parse("stretch_to_fit = true\n").borderless, Borderless::Stretch);
+        assert_eq!(parse("scale_to_fit = true\nstretch_to_fit = true\n").borderless, Borderless::Stretch);
         assert_eq!(o.fov, Some(1.2));
         assert!(parse("res_x = 3440\n").res.is_none(), "both or neither");
         assert!(parse("res_x = 10\nres_y = 10\n").res.is_none(), "out of range");

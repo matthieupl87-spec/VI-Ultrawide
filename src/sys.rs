@@ -11,7 +11,6 @@ pub type Hwnd = *mut c_void;
 unsafe extern "system" {
     pub fn LoadLibraryW(name: *const u16) -> *mut c_void;
     pub fn GetProcAddress(m: *mut c_void, name: *const u8) -> *mut c_void;
-    #[cfg(feature = "vpad")]
     pub fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     pub fn GetModuleHandleExW(flags: u32, addr: *const c_void, out: *mut *mut c_void) -> i32;
     pub fn GetSystemDirectoryW(buf: *mut u16, n: u32) -> u32;

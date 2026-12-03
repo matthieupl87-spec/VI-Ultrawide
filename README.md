@@ -1,6 +1,6 @@
 # VI-Ultrawide
 
-A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI (v1.0.2.1), with a properly scaled HUD. It is made for [VIctory](https://github.com/Marvisak/VIctory) and its forks and changes nothing in VIctory itself.
+A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI (v1.0.2.1), with a properly scaled HUD. It is made for VIctory and its forks and changes nothing in VIctory itself.
 
 <p align="center">
   <img src="docs/21x9-hud.jpg" width="100%" alt="21:9, 3440x1440, first person at the wheel with the HUD">
@@ -89,8 +89,8 @@ A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI 
 - **Any resolution and aspect**: 640x360 up to 7680x4320, so 16:9, 21:9, 32:9, 16:10, 4:3 and more (`res_x`, `res_y`).
 - **Field of view (FOV) scaling**: 3D and cutscenes use the real aspect, so nothing is stretched. `fov_scale` widens or narrows it.
 - **Proper UI adjustment**: the HUD, minimap, D-pad markers and menus keep their 4K proportions and sit in the right place at any resolution. `hud_scale` makes them smaller or larger.
-- **Native rendering**: optionally turn off the game's built-in upscaling for a sharper picture (`disable_fsr`).
-- **Borderless fullscreen**: fitted to the monitor with black bars, or stretched (`borderless_fullscreen`).
+- **Native rendering**: optionally turn off upscaling for a sharper picture — the game's built-in upscaler alone, or all game and VIctory upscaling including a fork's FSR 4 patch (`disable_upscaling`).
+- **Borderless fullscreen**: fitted to the monitor with black bars, or stretched (`borderless_fullscreen`, `scale_to_fit`, `stretch_to_fit`).
 
 ## Tested on
 
@@ -98,14 +98,13 @@ A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI 
 |---|---|---|---|
 | [bonaza/breakwater-victory-7900xtx](https://git.disroot.org/bonaza/breakwater-victory-7900xtx) | 3440x1440, 3840x1080, 5120x1440, 7680x1080, 7680x4320 | Arch | 7900XTX |
 | [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) | 3440x1440, 5120x1440 | Arch | 7900XTX |
-| [avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX) | 3440x1440 | CachyOS | 7900XTX |
 | [kroeeee-eeee/VIctory-Linux-Proton-Wine-7900XT-XTX](https://github.com/kroeeee-eeee/VIctory-Linux-Proton-Wine-7900XT-XTX) | 3440x1440 | CachyOS | 7900XTX |
 | [louketa/paulistalow](https://github.com/louketa/paulistalow) | 5120x1440 | Windows | RTX 5090 |
 
 ## Install
 
 1. Copy `dxgi.dll` next to VIctory's own `victory.exe`.
-2. Linux/Proton only: add `dxgi=n,b` to `WINEDLLOVERRIDES`. Windows needs nothing.
+2. Linux/Proton only: add `dxgi=n,b` to `WINEDLLOVERRIDES` (keep any existing overrides such as `d3d12,d3d12core=n` — do not overwrite them; the mod warns at startup when Wine loaded its builtin `d3d12.dll` instead of vkd3d-proton). Windows needs nothing.
 3. Start the game. It runs at your monitor's resolution, and `uw-options.ini` is created next to the dll. Edit it and restart to change anything.
 
 To uninstall, delete `dxgi.dll` and `uw-options.ini`.
@@ -117,9 +116,11 @@ To uninstall, delete `dxgi.dll` and `uw-options.ini`.
 | `auto_res` | `true` (default) / `false` | while `res_x` and `res_y` are empty, use the monitor's resolution |
 | `res_x`, `res_y` | pixels; set both or neither | output resolution (overrides `auto_res`) |
 | `borderless_fullscreen` | `true` / `stretch` / `false` | borderless window over the monitor: `true` keeps the picture's shape (black bars when it differs from the monitor), `stretch` fills the monitor |
+| `scale_to_fit` | `true` / `false` | scale the game window to fit the monitor keeping its aspect ratio (black bars if shapes differ), whether the game's resolution is smaller or larger than the screen |
+| `stretch_to_fit` | `true` / `false` | stretch the game window to fill the monitor (even if that distorts the aspect ratio), whether smaller or larger than the screen |
 | `fov_scale` | 0.5 - 2 | camera FOV multiplier |
 | `hud_scale` | 0.8 - 2 | HUD and menu size: empty or `1` = 4K proportions, `0.8` = 20% smaller, `2` = twice as large |
-| `disable_fsr` | `true` / `false` | `true` turns off the game's built-in upscaling (it renders at 2/3 of the resolution and upscales): sharper, heavier on the GPU |
+| `disable_upscaling` | `full` / `game` / `off` (default) | `full` disables all game and VIctory upscaling (FSR, DLSS, including a fork's FSR 4 renderer patch; leaves external mods alone), `game` only the game's own built-in upscaling: sharper, heavier on the GPU. Old `disable_fsr = true` migrates automatically |
 | `ignore_gamever` | `true` / `false` (default) | `true` also patches a game version the mod was not made for (every changed byte is still checked first; nothing is patched if they differ) |
 
 Old ini files gain the new options automatically on the next start; your values are kept.
@@ -128,8 +129,8 @@ Old ini files gain the new options automatically on the next start; your values 
 
 - On screens wider than 16:9, some title cards are stretched horizontally (chapter titles, "Just Like Paradise") and the intro cutscene is stretched.
 - The intro cutscene can jitter on some forks (seen on the 7900XTX fork).
-- Rendering 7680x4320 natively (`disable_fsr = true`), the lighting below pixel row 4096 (the bottom 224 rows) is not covered by the wide-render lighting fix.
-- On my system (7900XTX with 24 GB VRAM, 32 GB RAM, Arch, breakwater), 7680x4320 native (`disable_fsr = true`) crashes while loading: the GPU runs out of video memory. v0.1.4 does the same.
+- Rendering 7680x4320 natively (`disable_upscaling = full`), the lighting below pixel row 4096 (the bottom 224 rows) is not covered by the wide-render lighting fix.
+- On my system (7900XTX with 24 GB VRAM, 32 GB RAM, Arch, breakwater), 7680x4320 native (`disable_upscaling = full`) crashes while loading: the GPU runs out of video memory. v0.1.4 does the same.
 
 ## To-Do
 
