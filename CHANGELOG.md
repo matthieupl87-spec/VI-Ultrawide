@@ -15,6 +15,8 @@
 - On Linux/Proton, the mod warns at startup when Wine loaded its builtin `d3d12.dll` instead of vkd3d-proton (typically `WINEDLLOVERRIDES=dxgi=n,b` without `d3d12,d3d12core=n`).
 
 ### Changed
+- The README now documents both [VI-DLL-Loader](https://github.com/outcome/VI-DLL-Loader) and manual installation, including the xmem-family Proton overrides and fork-specific DLL location.
+- Added verified results for VIctory-xmem-RDNA3 and victory-linux-nvidia, and re-verified VIctory-xmem with v0.1.6.
 - The README no longer links the taken-down VIctory source and the deleted VIctory-7900XTX fork.
 
 ## v0.1.5

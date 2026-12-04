@@ -97,17 +97,49 @@ A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI 
 | Fork | Result | OS | Hardware |
 |---|---|---|---|
 | [bonaza/breakwater-victory-7900xtx](https://git.disroot.org/bonaza/breakwater-victory-7900xtx) | 3440x1440, 3840x1080, 5120x1440, 7680x1080, 7680x4320 | Arch | 7900XTX |
-| [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) | 3440x1440, 5120x1440 | Arch | 7900XTX |
+| [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) | 3440x1440, 5120x1440; DLL Loader and manual install | Arch | 7900XTX |
+| [Tim-van-Oudheusden/VIctory-xmem-RDNA3](https://github.com/Tim-van-Oudheusden/VIctory-xmem-RDNA3) | 3440x1440; DLL Loader | Arch | 7900XTX |
+| [dfmbrollins/victory-linux-nvidia](https://github.com/dfmbrollins/victory-linux-nvidia) | 3440x1440; DLL Loader | Arch | RTX 3060 |
 | [kroeeee-eeee/VIctory-Linux-Proton-Wine-7900XT-XTX](https://github.com/kroeeee-eeee/VIctory-Linux-Proton-Wine-7900XT-XTX) | 3440x1440 | CachyOS | 7900XTX |
 | [louketa/paulistalow](https://github.com/louketa/paulistalow) | 5120x1440 | Windows | RTX 5090 |
 
 ## Install
 
-1. Copy `dxgi.dll` next to VIctory's own `victory.exe`.
-2. Linux/Proton only: add `dxgi=n,b` to `WINEDLLOVERRIDES` (keep any existing overrides such as `d3d12,d3d12core=n` — do not overwrite them; the mod warns at startup when Wine loaded its builtin `d3d12.dll` instead of vkd3d-proton). Windows needs nothing.
-3. Start the game. It runs at your monitor's resolution, and `uw-options.ini` is created next to the dll. Edit it and restart to change anything.
+The DLLs go next to the fork executable you actually launch, **not normally in the GTA VI game folder**. For VIctory-xmem, VIctory-xmem-RDNA3 and victory-linux-nvidia, that is `target/x86_64-pc-windows-msvc/release/`, next to the fork's `victory.exe`.
 
-To uninstall, delete `dxgi.dll` and `uw-options.ini`.
+### Option 1: DLL Loader (recommended)
+
+Use [VI-DLL-Loader](https://github.com/outcome/VI-DLL-Loader) when you want to enable/disable VI-Ultrawide without moving DLLs, or run it alongside other mods.
+
+1. Download `winmm.dll` from VI-DLL-Loader and `dxgi.dll` from VI-Ultrawide.
+2. Copy `winmm.dll` next to the fork executable. Put VI-Ultrawide's `dxgi.dll` in `DLL_Loader/dlls/` beside it and rename it to `VI-Ultrawide.dll`:
+   ```text
+   victory.exe
+   winmm.dll
+   DLL_Loader/
+     dlls/
+       VI-Ultrawide.dll
+   ```
+3. **Linux/Proton:** add `winmm=n,b` to the fork's existing `WINEDLLOVERRIDES`; keep its `d3d12`, `d3d12core`, `dxgi` and `d3dcompiler_47` overrides. For the xmem-family forks whose `run.sh` accepts overrides as its last argument, launch with:
+   ```sh
+   ./run.sh play 'WINEDLLOVERRIDES=mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d;winmm=n,b'
+   ```
+   For other Proton forks, append `winmm=n,b` to their existing override string instead. **Windows:** no override is needed.
+4. Start the game. `DLL_Loader/DLL_Loader.log` should say `VI-Ultrawide.dll: loaded`. Edit `DLL_Loader/config.ini` to enable or disable it, and `DLL_Loader/configs/uw-options.ini` to change its options.
+
+### Option 2: Manual install
+
+Use this for a single-mod installation without the loader. The manual proxy must be named **`dxgi.dll`**; this build does not export the functions needed to work as `winmm.dll` or `xinput1_4.dll`.
+
+1. Copy `dxgi.dll` next to the fork executable (for the xmem-family forks, the `target/x86_64-pc-windows-msvc/release/` path above).
+2. **Linux/Proton:** keep the fork's native Direct3D overrides and make DXGI native. For the xmem-family forks, launch with:
+   ```sh
+   ./run.sh play 'WINEDLLOVERRIDES=mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
+   ```
+   Their usual `dxgi=n` is sufficient; no `winmm` override is used by a manual install. For other Proton forks, append `dxgi=n,b` to their existing overrides without removing entries such as `d3d12,d3d12core=n`. The mod warns at startup if Wine loaded its builtin `d3d12.dll` instead of vkd3d-proton. **Windows:** no override is needed.
+3. Start the game. It runs at your monitor's resolution, and `uw-options.ini` is created next to `dxgi.dll`. Edit it and restart to change anything.
+
+To uninstall a manual install, delete `dxgi.dll` and `uw-options.ini`. For a loader install, disable `VI-Ultrawide.dll` in `DLL_Loader/config.ini`, or remove it from `DLL_Loader/dlls/`; remove `winmm.dll` only if you do not use other loaded mods.
 
 ## Options (`uw-options.ini`)
 
