@@ -102,6 +102,9 @@ A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI 
 | [dfmbrollins/victory-linux-nvidia](https://github.com/dfmbrollins/victory-linux-nvidia) | 3440x1440; DLL Loader | Arch | RTX 3060 |
 | [kroeeee-eeee/VIctory-Linux-Proton-Wine-7900XT-XTX](https://github.com/kroeeee-eeee/VIctory-Linux-Proton-Wine-7900XT-XTX) | 3440x1440 | CachyOS | 7900XTX |
 | [louketa/paulistalow](https://github.com/louketa/paulistalow) | 5120x1440 | Windows | RTX 5090 |
+| [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp) | 3440x1440, native and DLSS quality; `mods\` loader with `UW_HOST_POOLS=1` and `LARP_STRETCH=1` | Windows | RTX 5070 Ti |
+
+On larp, set `UW_HOST_POOLS=1`: larp sizes the render-target heap and the page pool itself, and the mod patching them first made larp's own patches fail and the picture flicker. `LARP_STRETCH=1` stops larp from boxing the picture back to 16:9.
 
 ## Install
 

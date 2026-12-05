@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `UW_HOST_POOLS=1` (environment): leave the Series S render-target heap and the page pool (`+0x1d488ac`) to the host. Needed on larp, which sizes both itself: the mod patching them first made larp's patches fail ("not the code the hook was written for") and the picture flicker.
+
 ## v0.1.6
 
 ### Fixed

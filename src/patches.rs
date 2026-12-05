@@ -241,13 +241,16 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     }
     // Series S (row 0: 1277 MB) runs out at any custom output with the 4K-proportion UI (2560x1080: a 2 MB target, int3
     // at +0x2219650); give it what Series X gets.
+    // UW_HOST_POOLS=1: the host (larp) sizes the render-target heap and the page pool itself; patching them here
+    // first made its own patches fail ("not the code the hook was written for") and the picture flicker.
+    let host_pools = std::env::var("UW_HOST_POOLS").is_ok_and(|v| v.trim() == "1");
     let s_cur = read(heap(0), 8)?;
-    if u64::from_le_bytes(s_cur[..].try_into().unwrap()) < x_size {
+    if !host_pools && u64::from_le_bytes(s_cur[..].try_into().unwrap()) < x_size {
         p.push((heap(0), s_cur, x_size.to_le_bytes().to_vec()));
     }
     // Its page pool too (+0x1d488ac `mov eax, 0x1290`: 297 MB; 2560x1080 needed 316 MB, int3 at +0x2473e88): Series X's
     // count fits the stock page array. Past 4K memory_only rewrites the whole block for both consoles.
-    if pool_px.is_none() && read(0x1d488ac, 5) == Some(hex("b890120000")) {
+    if !host_pools && pool_px.is_none() && read(0x1d488ac, 5) == Some(hex("b890120000")) {
         p.push((0x1d488ac, hex("b890120000"), hex("b8602c0000")));
     }
     // Series S upscales with FSR4 (type 7, chosen at +0x7e93f0 when capability bit 0x40 is set), which only ships
